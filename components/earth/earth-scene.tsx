@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useMemo, useRef } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { Stars, useTexture, Line } from '@react-three/drei'
+import { Stars, useTexture, Line,useGLTF } from '@react-three/drei'
 import * as THREE from 'three'
 import { latLngToVector3, type Phase, FLIGHT_DURATION } from '@/lib/geo'
 
@@ -243,7 +243,17 @@ function Marker({ position, visible }: { position: THREE.Vector3; visible: boole
     </group>
   )
 }
+function PlaneModel() {
+  const { scene } = useGLTF('/models/plane.glb')
 
+  return (
+    <primitive
+      object={scene.clone()}
+      scale={0.3}
+      rotation={[0, 0, 0]}
+    />
+  )
+}
 function FlightPath({
   target,
   active,
@@ -255,66 +265,96 @@ function FlightPath({
   const progress = useRef(0)
 
   const { points, curve } = useMemo(() => {
+    // Exact destination on the Earth's surface
+    const end = latLngToVector3(
+      target.lat,
+      target.lng,
+      EARTH_RADIUS + 0.015
+    )
+
+    // Starting point for the flight
     const start = latLngToVector3(
       target.lat + 18,
       target.lng - 42,
       EARTH_RADIUS + 0.08
     )
-  
-    const end = latLngToVector3(
-      target.lat,
-      target.lng,
-      EARTH_RADIUS + 0.08
-    )
-  
+
+    // High points create the cinematic flight arc
     const lift = 2.1
-  
+
     const p1 = start
       .clone()
       .normalize()
       .multiplyScalar(EARTH_RADIUS * lift)
-  
+
     const p2 = end
       .clone()
       .normalize()
       .multiplyScalar(EARTH_RADIUS * lift)
-  
+
     const c = new THREE.CatmullRomCurve3([
       start,
       p1,
       p2,
       end,
     ])
-  
+
     return {
       points: c.getPoints(200),
       curve: c,
     }
-  }, [target])
+  }, [target.lat, target.lng])
 
   useEffect(() => {
-    if (active) progress.current = 0
+    if (active) {
+      progress.current = 0
+    }
   }, [active, target.lat, target.lng])
 
   useFrame((_, delta) => {
-    if (!active) return
-    progress.current = Math.min(1, progress.current + delta / FLIGHT_DURATION)
-    if (planeRef.current) {
-      const t = Math.min(0.999, progress.current)
-      const p = curve.getPointAt(t)
-      planeRef.current.position.copy(p)
-      const tangent = curve.getTangentAt(t)
-      planeRef.current.lookAt(p.clone().add(tangent))
-      const fadeIn = Math.min(1, progress.current * 8)
-      const fadeOut = progress.current > 0.95 ? (1 - progress.current) / 0.05 : 1
-      planeRef.current.scale.setScalar(fadeIn * fadeOut)
+    if (!planeRef.current) return
+
+    // Keep progressing while flight is active
+    if (active) {
+      progress.current = Math.min(
+        1,
+        progress.current + delta / FLIGHT_DURATION
+      )
     }
+
+    // Once the flight finishes, KEEP the plane at the destination
+    const t = Math.min(1, progress.current)
+
+    const p = curve.getPointAt(t)
+
+    planeRef.current.position.copy(p)
+
+    // Orient the airplane along the flight direction
+    const tangent = curve.getTangentAt(Math.min(0.999, t))
+
+    planeRef.current.lookAt(
+      p.clone().add(tangent)
+    )
+
+    // Smoothly appear at the beginning
+    const fadeIn = Math.min(
+      1,
+      progress.current * 8
+    )
+
+    // IMPORTANT:
+    // No fade-out at the destination.
+    planeRef.current.scale.setScalar(fadeIn)
   })
 
-  const trailProgress = Math.min(1, progress.current)
+  const trailProgress = Math.min(
+    1,
+    progress.current
+  )
 
   return (
     <group>
+      {/* Full flight route */}
       <Line
         points={points}
         color="#7dd3fc"
@@ -323,10 +363,16 @@ function FlightPath({
         opacity={0.85}
         toneMapped={false}
       />
-      {/* glowing trail behind the plane */}
-      {active && trailProgress > 0.02 && (
+
+      {/* Glowing route behind the airplane */}
+      {trailProgress > 0.02 && (
         <Line
-          points={points.slice(0, Math.floor(trailProgress * points.length))}
+          points={points.slice(
+            0,
+            Math.floor(
+              trailProgress * points.length
+            )
+          )}
           color="#e0f2fe"
           lineWidth={7}
           transparent
@@ -334,21 +380,14 @@ function FlightPath({
           toneMapped={false}
         />
       )}
+
+      {/* REAL 3D AIRPLANE */}
       <group ref={planeRef}>
-        <mesh rotation={[Math.PI / 2, 0, 0]}>
-          <coneGeometry args={[0.025, 0.08, 12]} />
-          <meshBasicMaterial color="#ffffff" toneMapped={false} />
-        </mesh>
-        <mesh rotation={[Math.PI / 2, 0, 0]} scale={1.4}>
-          <coneGeometry args={[0.035, 0.09, 12]} />
-          <meshBasicMaterial color="#38bdf8" transparent opacity={0.35} toneMapped={false} />
-        </mesh>
-        <pointLight color="#bae6fd" intensity={1.2} distance={0.5} decay={2} />
+        <PlaneModel />
       </group>
     </group>
   )
 }
-
 function PlaceholderGlobe() {
   const ref = useRef<THREE.Mesh>(null)
   useFrame((_, delta) => {
@@ -392,20 +431,33 @@ function Earth({ phase, target, onEarthClick }: SceneProps) {
   useFrame((_, delta) => {
     if (!groupRef.current) return
     if (focusToTarget && markerPos) {
-      const targetY = Math.atan2(markerPos.x, markerPos.z)
-      const targetX = THREE.MathUtils.degToRad(-(target?.lat ?? 0)) * 0.6
+      // Rotate the globe so the searched destination faces the camera.
+      const targetY = -Math.atan2(markerPos.x, markerPos.z)
+    
+      const horizontalDistance = Math.sqrt(
+        markerPos.x * markerPos.x +
+        markerPos.z * markerPos.z
+      )
+    
+      const targetX = Math.atan2(
+        markerPos.y,
+        horizontalDistance
+      )
+    
       groupRef.current.rotation.y = THREE.MathUtils.damp(
         groupRef.current.rotation.y,
         targetY,
         3,
         delta,
       )
+    
       groupRef.current.rotation.x = THREE.MathUtils.damp(
         groupRef.current.rotation.x,
         targetX,
         3,
         delta,
       )
+    
     } else {
       groupRef.current.rotation.y += delta * 0.06
       groupRef.current.rotation.x = THREE.MathUtils.damp(

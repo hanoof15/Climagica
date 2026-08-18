@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useRef, useState } from 'react'
+import { useCallback,useEffect,useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { AnimatePresence, motion } from 'framer-motion'
 import { FLIGHT_DURATION, type Phase } from '@/lib/geo'
@@ -16,12 +16,80 @@ const EarthScene = dynamic(() => import('@/components/earth/earth-scene'), {
 })
 
 export default function Page() {
+  const speak = useCallback(
+    (message: string, onEnd?: () => void) => {
+      if (typeof window === 'undefined') return
+  
+      const synth = window.speechSynthesis
+  
+      synth.cancel()
+  
+      const voices = synth.getVoices()
+  
+      const preferredVoiceNames = [
+        'Samantha',
+        'Karen',
+        'Moira',
+        'Google UK English Female',
+        'Google US English Female',
+        'Microsoft Zira',
+        'Microsoft Jenny',
+      ]
+  
+      const femaleVoice = voices.find((voice) =>
+        preferredVoiceNames.some((name) =>
+          voice.name.toLowerCase().includes(name.toLowerCase())
+        )
+      )
+  
+      const englishVoice =
+        femaleVoice ??
+        voices.find((voice) =>
+          voice.lang.toLowerCase().startsWith('en')
+        )
+  
+      const utterance = new SpeechSynthesisUtterance(message)
+  
+      if (englishVoice) {
+        utterance.voice = englishVoice
+      }
+  
+      utterance.rate = 0.9
+      utterance.pitch = 1.08
+      utterance.volume = 1
+  
+      if (onEnd) {
+        utterance.onend = onEnd
+      }
+  
+      synth.speak(utterance)
+    },
+    []
+  )
+  useEffect(() => {
+    const synth = window.speechSynthesis
+  
+    const speakWelcome = () => {
+      speak('Welcome to Climagica. Where would you like to travel today?')
+    }
+  
+    if (synth.getVoices().length > 0) {
+      speakWelcome()
+    } else {
+      synth.addEventListener('voiceschanged', speakWelcome, { once: true })
+    }
+  
+    return () => {
+      synth.removeEventListener('voiceschanged', speakWelcome)
+    }
+  }, [speak])
   const [phase, setPhase] = useState<Phase>('idle')
   const [target, setTarget] = useState<{ lat: number; lng: number } | null>(null)
   const [data, setData] = useState<WeatherData | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const recommendationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const enterSearch = useCallback(() => {
     setPhase((p) => (p === 'idle' ? 'search' : p))
@@ -41,19 +109,48 @@ export default function Page() {
       const weather = json as WeatherData
       setData(weather)
       setTarget({ lat: weather.location.lat, lng: weather.location.lng })
+      
+      speak(`Charting your flight to ${weather.location.name}.`)
+      
       setPhase('loading')
-      setLoading(false)
       if (timerRef.current) clearTimeout(timerRef.current)
-      // hold on loading phase long enough for the full flight arc + brief pause
-      timerRef.current = setTimeout(() => setPhase('result'), (FLIGHT_DURATION + 1.2) * 1000)
+        timerRef.current = setTimeout(() => {
+          setPhase('result')
+        
+          speak(
+            `We've arrived at your destination, ${weather.location.name}.`,
+            () => {
+              const shouldRecommend =
+                weather.travel.level === 'excellent' ||
+                weather.travel.level === 'good'
+        
+              if (shouldRecommend) {
+                speak(
+                  `I would recommend visiting ${weather.location.name} today.`
+                )
+              } else {
+                speak(
+                  `I would not recommend visiting ${weather.location.name} today.`
+                )
+              }
+            }
+          )
+        }, (FLIGHT_DURATION + 1.2) * 1000)
     } catch {
       setError('Network error. Please try again.')
       setLoading(false)
+      speak('Network error. Please try again.')
     }
-  }, [])
+  }, [speak])
 
   const handleClose = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current)
+    if (recommendationTimerRef.current) {
+      clearTimeout(recommendationTimerRef.current)
+    }
+  
+    window.speechSynthesis.cancel()
+  
     setPhase('search')
     setData(null)
     setTarget(null)
@@ -135,6 +232,13 @@ export default function Page() {
           <WeatherDashboard key="dashboard" data={data} onClose={handleClose} />
         )}
       </AnimatePresence>
+      <div className="pointer-events-none absolute bottom-4 inset-x-0 z-40 flex justify-center">
+  <p className="text-xs text-muted-foreground/60">
+    © 2026 Sayeeda Hanoof Marium. All rights reserved.
+  </p>
+</div>
+
+
   </section>
     </main>
   )
